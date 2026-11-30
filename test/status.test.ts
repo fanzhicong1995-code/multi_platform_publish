@@ -6,6 +6,9 @@ import { aggregateJobStatus } from '../server/status.ts';
 test('汇总任务状态时不把未成功叫作部分完成', () => {
   assert.equal(aggregateJobStatus(['published', 'published']), 'published');
   assert.equal(aggregateJobStatus(['not_configured', 'not_configured']), 'not_configured');
+  assert.equal(aggregateJobStatus(['needs_login', 'needs_login']), 'needs_login');
+  assert.equal(aggregateJobStatus(['needs_login', 'failed']), 'failed');
+  assert.equal(aggregateJobStatus(['published', 'needs_login']), 'partial');
   assert.equal(aggregateJobStatus(['failed', 'failed']), 'failed');
   assert.equal(aggregateJobStatus(['failed', 'not_configured']), 'failed');
   assert.equal(aggregateJobStatus(['published', 'failed']), 'partial');

@@ -6,6 +6,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import multer from 'multer';
 
 import { exchangeDouyinCode } from './adapters/douyin.ts';
+import { beginCreatorLogin, creatorSessionView, forgetCreatorSession } from './adapters/douyin-browser-chrome.ts';
 import { createRegistry, listAdapters } from './adapters/registry.ts';
 import type { CredentialField, PlatformAdapter, PlatformId } from './adapters/types.ts';
 import {
@@ -53,6 +54,8 @@ export interface CreateAppOptions {
   scheduleGraceMs?: number;
   adapters?: PlatformAdapter[];
   uploadMaxBytes?: number;
+  douyinSessionsRoot?: string;
+  createDouyinBrowser?: JobServiceDeps['createDouyinBrowser'];
   serveStatic?: boolean;
   distDir?: string;
   /** 为 false 时，创建和重试任务不会立刻执行，便于测试调度器本身。 */
@@ -139,7 +142,16 @@ function mergeCredentials(
       if (field.key === 'access_token') delete next.token_expires_at;
     }
   }
+  if (next.publish_channel && next.publish_channel !== 'openapi' && next.publish_channel !== 'browser') {
+    delete next.publish_channel;
+  }
   return next;
+}
+
+function withDouyinDefault(platform: string, credentials: Record<string, string>): Record<string, string> {
+  if (platform !== 'douyin') return credentials;
+  if (credentials.publish_channel !== 'openapi') credentials.publish_channel = 'browser';
+  return credentials;
 }
 
 function snapshotUses(db: AppDb, storedName: string): boolean {
@@ -166,6 +178,8 @@ export function createApp(options: CreateAppOptions) {
     uploadsDir,
     registry,
     fetchImpl,
+    douyinSessionsRoot: options.douyinSessionsRoot ?? path.join(options.dataDir, 'douyin-browser'),
+    createDouyinBrowser: options.createDouyinBrowser,
     now: options.now ?? (() => new Date()),
     scheduleGraceMs: options.scheduleGraceMs ?? SCHEDULE_GRACE_MS,
     runtime: { busy: false },
@@ -296,22 +310,35 @@ export function createApp(options: CreateAppOptions) {
     });
   });
 
-  app.get('/api/accounts', requireUser, (_req, res) => {
-    const rows = db.all<AccountRow>('SELECT * FROM accounts ORDER BY created_at DESC');
-    res.json({
-      accounts: rows.map((row) => presentAccount(row, registry.get(row.platform as PlatformId))),
-    });
-  });
+  async function showAccount(row: AccountRow) {
+    const adapter = registry.get(row.platform as PlatformId);
+    const session =
+      row.platform === 'douyin' && deps.douyinSessionsRoot
+        ? await creatorSessionView(deps.douyinSessionsRoot, row.id)
+        : null;
+    return presentAccount(row, adapter, session);
+  }
+
+  app.get(
+    '/api/accounts',
+    requireUser,
+    asyncRoute(async (_req, res) => {
+      const rows = db.all<AccountRow>('SELECT * FROM accounts ORDER BY created_at DESC');
+      const accounts = [];
+      for (const row of rows) accounts.push(await showAccount(row));
+      res.json({ accounts });
+    }),
+  );
 
   app.post(
     '/api/accounts',
     requireUser,
-    asyncRoute((req, res) => {
+    asyncRoute(async (req, res) => {
       const platform = cleanText(req.body?.platform, '平台', 40);
       const adapter = registry.get(platform as PlatformId);
       if (!adapter) throw new HttpError(400, '不支持的平台。');
       const displayName = cleanText(req.body?.displayName, '账号名称', 40);
-      const credentials = mergeCredentials(adapter.credentialFields, {}, req.body?.credentials, []);
+      const credentials = withDouyinDefault(adapter.id, mergeCredentials(adapter.credentialFields, {}, req.body?.credentials, []));
       const now = nowIso(deps.now());
       const id = randomUUID();
       db.run(
@@ -325,25 +352,23 @@ export function createApp(options: CreateAppOptions) {
         now,
       );
       const row = db.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', id);
-      res.status(201).json({ account: presentAccount(row!, adapter) });
+      res.status(201).json({ account: await showAccount(row!) });
     }),
   );
 
   app.patch(
     '/api/accounts/:id',
     requireUser,
-    asyncRoute((req, res) => {
+    asyncRoute(async (req, res) => {
       const row = db.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', req.params.id);
       if (!row) throw new HttpError(404, '账号不存在。');
       const adapter = registry.get(row.platform as PlatformId);
       if (!adapter) throw new HttpError(400, '账号所属平台不受支持。');
       const displayName =
         req.body?.displayName === undefined ? row.display_name : cleanText(req.body.displayName, '账号名称', 40);
-      const credentials = mergeCredentials(
-        adapter.credentialFields,
-        parseStringRecord(row.credentials_json),
-        req.body?.credentials,
-        req.body?.clearKeys,
+      const credentials = withDouyinDefault(
+        adapter.id,
+        mergeCredentials(adapter.credentialFields, parseStringRecord(row.credentials_json), req.body?.credentials, req.body?.clearKeys),
       );
       const now = nowIso(deps.now());
       db.run(
@@ -354,14 +379,14 @@ export function createApp(options: CreateAppOptions) {
         row.id,
       );
       const next = db.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', row.id);
-      res.json({ account: presentAccount(next!, adapter) });
+      res.json({ account: await showAccount(next!) });
     }),
   );
 
   app.delete(
     '/api/accounts/:id',
     requireUser,
-    asyncRoute((req, res) => {
+    asyncRoute(async (req, res) => {
       const row = db.get<{ id: string }>('SELECT id FROM accounts WHERE id = ?', req.params.id);
       if (!row) throw new HttpError(404, '账号不存在。');
       const active = db.get<{ id: string }>(
@@ -372,7 +397,37 @@ export function createApp(options: CreateAppOptions) {
       );
       if (active) throw new HttpError(409, '该账号还有未完成的发布任务，不能删除。');
       db.run('DELETE FROM accounts WHERE id = ?', row.id);
+      if (deps.douyinSessionsRoot) await forgetCreatorSession(deps.douyinSessionsRoot, row.id);
       res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/accounts/:id/douyin/browser-login',
+    requireUser,
+    asyncRoute(async (req, res) => {
+      const row = db.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', req.params.id);
+      if (!row) throw new HttpError(404, '账号不存在。');
+      if (row.platform !== 'douyin') throw new HttpError(400, '只有抖音账号可以登录创作者中心。');
+      const credentials = parseStringRecord(row.credentials_json);
+      if (credentials.publish_channel === 'openapi') {
+        throw new HttpError(400, '这个账号当前是开放平台接口。请先改成浏览器发布并保存。');
+      }
+      if (!deps.douyinSessionsRoot) throw new HttpError(500, '没有会话目录。');
+      const result = await beginCreatorLogin(deps.douyinSessionsRoot, row.id);
+      res.json(result);
+    }),
+  );
+
+  app.get(
+    '/api/accounts/:id/douyin/browser-session',
+    requireUser,
+    asyncRoute(async (req, res) => {
+      const row = db.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', req.params.id);
+      if (!row) throw new HttpError(404, '账号不存在。');
+      if (row.platform !== 'douyin') throw new HttpError(400, '只有抖音账号有创作者中心会话。');
+      if (!deps.douyinSessionsRoot) throw new HttpError(500, '没有会话目录。');
+      res.json(await creatorSessionView(deps.douyinSessionsRoot, row.id));
     }),
   );
 

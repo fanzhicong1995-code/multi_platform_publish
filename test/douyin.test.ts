@@ -18,7 +18,11 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function ctx(overrides: Partial<PublishContext> & { fetchImpl: typeof fetch }): PublishContext {
   return {
-    account: { id: 'acc', displayName: '主号', credentials: { access_token: SECRET, open_id: 'open-1' } },
+    account: {
+      id: 'acc',
+      displayName: '主号',
+      credentials: { access_token: SECRET, open_id: 'open-1', publish_channel: 'openapi' },
+    },
     work: { id: 'work', title: '标题', body: '正文', media: [] },
     ...overrides,
     fetchImpl: overrides.fetchImpl,
@@ -39,7 +43,7 @@ test('缺少凭证时不请求抖音', async () => {
   let called = 0;
   const result = await publishDouyin(
     ctx({
-      account: { id: 'acc', displayName: '主号', credentials: {} },
+      account: { id: 'acc', displayName: '主号', credentials: { publish_channel: 'openapi' } },
       fetchImpl: async () => {
         called += 1;
         throw new Error('不应该请求');

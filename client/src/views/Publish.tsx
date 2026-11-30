@@ -51,10 +51,14 @@ export function Publish({
     if (!account || !platform || !work) return [];
     const notes: string[] = [];
     if (!platform.implemented) notes.push(`「${account.displayName}」所属的${platform.name}尚未接入官方接口，任务会记为未配置。`);
-    if (!account.credentialsComplete) {
+    if (platform.id === 'douyin' && account.publishChannel !== 'openapi') {
+      notes.push(`「${account.displayName}」会用本机浏览器打开创作者中心投稿，不是开放平台接口。`);
+      if (account.browserSession !== 'ready') notes.push(`「${account.displayName}」还没登录创作者中心，执行后会记为需要登录。`);
+      else if (!work.media.some((item) => item.kind === 'video')) notes.push(`「${account.displayName}」的作品没有视频，执行后会失败。`);
+    } else if (!account.credentialsComplete) {
       notes.push(`「${account.displayName}」的凭证还没填齐，执行后会记为未配置，不会向外发请求。`);
     } else if (platform.id === 'douyin' && !work.media.some((item) => item.kind === 'video')) {
-      notes.push(`「${account.displayName}」的凭证已齐，但这个作品没有视频。执行后会失败，不会假装成功。`);
+      notes.push(`「${account.displayName}」走开放平台接口，但这个作品没有视频。执行后会失败，不会假装成功。`);
     }
     return notes;
   });

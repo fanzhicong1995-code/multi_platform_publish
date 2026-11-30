@@ -141,6 +141,13 @@ test('账号、作品、多平台任务和授权码换令牌', async () => {
     assert.equal(media.status, 200);
     assert.match(media.headers.get('content-type') ?? '', /image\/png/);
 
+    const switched = await send(`/api/accounts/${douyinId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ credentials: { publish_channel: 'openapi' } }),
+    });
+    assert.equal(switched.status, 200);
+
     const job = await send('/api/jobs', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

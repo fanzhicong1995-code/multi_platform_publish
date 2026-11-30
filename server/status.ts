@@ -5,6 +5,7 @@ export const JOB_STATUSES = [
   'published',
   'failed',
   'not_configured',
+  'needs_login',
   'partial',
   'cancelled',
 ] as const;
@@ -16,6 +17,7 @@ export const TARGET_STATUSES = [
   'published',
   'failed',
   'not_configured',
+  'needs_login',
   'cancelled',
 ] as const;
 
@@ -29,6 +31,7 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   published: '已发布',
   failed: '失败',
   not_configured: '未配置',
+  needs_login: '需要登录',
   partial: '部分完成',
   cancelled: '已取消',
 };
@@ -46,6 +49,7 @@ export function aggregateJobStatus(statuses: readonly TargetStatus[]): JobStatus
     published: 0,
     failed: 0,
     not_configured: 0,
+    needs_login: 0,
     cancelled: 0,
   };
   for (const status of statuses) counts[status] += 1;
@@ -58,9 +62,11 @@ export function aggregateJobStatus(statuses: readonly TargetStatus[]): JobStatus
   if (counts.published === total) return 'published';
   if (counts.failed === total) return 'failed';
   if (counts.not_configured === total) return 'not_configured';
+  if (counts.needs_login === total) return 'needs_login';
   if (counts.cancelled === total) return 'cancelled';
   if (counts.published > 0) return 'partial';
   if (counts.failed > 0) return 'failed';
+  if (counts.needs_login > 0) return 'needs_login';
   if (counts.not_configured > 0) return 'not_configured';
   return 'failed';
 }

@@ -208,7 +208,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 }
 .stamp-published { color: var(--pine); }
 .stamp-failed, .stamp-partial { color: var(--cinnabar); }
-.stamp-not_configured { color: #6d5648; border-style: dashed; }
+.stamp-not_configured, .stamp-needs_login { color: #6d5648; border-style: dashed; }
 .stamp-scheduled, .stamp-publishing { color: var(--sea); }
 .stamp-pending, .stamp-cancelled { color: var(--ink-soft); }
 .seal[data-platform="douyin"] { background: #161616; color: #fff; border-color: #161616; }

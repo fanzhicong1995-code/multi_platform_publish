@@ -56,7 +56,9 @@ export function Jobs({
         <div className="stack">
           {jobs.map((job) => {
             const canCancel = job.status === 'pending' || job.status === 'scheduled';
-            const canRetry = job.targets.some((target) => target.status === 'failed' || target.status === 'not_configured');
+            const canRetry = job.targets.some(
+              (target) => target.status === 'failed' || target.status === 'not_configured' || target.status === 'needs_login',
+            );
             return (
               <article key={job.id} id={`job-${job.id}`} className={job.id === highlight ? 'job-card highlight' : 'job-card'}>
                 <header>

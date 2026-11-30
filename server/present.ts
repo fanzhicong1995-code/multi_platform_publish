@@ -1,3 +1,4 @@
+import { resolveDouyinChannel } from './adapters/douyin-browser.ts';
 import type { PlatformAdapter, PlatformId } from './adapters/types.ts';
 import { parseStringRecord } from './db.ts';
 import type { JobRow, TargetRow } from './jobs.ts';
@@ -48,15 +49,40 @@ export function presentPlatform(adapter: PlatformAdapter) {
       help: field.help,
       placeholder: field.placeholder ?? '',
       generated: Boolean(field.generated),
+      options: field.options ?? [],
     })),
   };
 }
 
-export function presentAccount(row: AccountRow, adapter: PlatformAdapter | undefined) {
+export function presentAccount(
+  row: AccountRow,
+  adapter: PlatformAdapter | undefined,
+  browserSession?: { status: 'ready' | 'absent' | 'opening'; detail: string } | null,
+) {
   const credentials = parseStringRecord(row.credentials_json);
   const fields = adapter?.credentialFields ?? [];
   const required = fields.filter((field) => field.required);
-  const credentialsComplete = required.every((field) => Boolean(credentials[field.key]?.trim()));
+  let credentialsComplete = required.every((field) => Boolean(credentials[field.key]?.trim()));
+  let readinessLabel = credentialsComplete ? '凭证已齐' : '凭证未齐';
+  let publishChannel: 'browser' | 'openapi' | null = null;
+  let browserSessionStatus: 'ready' | 'absent' | 'opening' | null = null;
+  if (row.platform === 'douyin') {
+    publishChannel = resolveDouyinChannel(credentials);
+    browserSessionStatus = browserSession?.status ?? 'absent';
+    if (publishChannel === 'openapi') {
+      credentialsComplete = Boolean(credentials.access_token?.trim() && credentials.open_id?.trim());
+      readinessLabel = credentialsComplete ? '接口凭证已齐' : '接口凭证未齐';
+    } else if (browserSessionStatus === 'ready') {
+      credentialsComplete = true;
+      readinessLabel = '创作者中心已登录';
+    } else if (browserSessionStatus === 'opening') {
+      credentialsComplete = false;
+      readinessLabel = '正在等待登录';
+    } else {
+      credentialsComplete = false;
+      readinessLabel = '待登录创作者中心';
+    }
+  }
   return {
     id: row.id,
     platform: row.platform,
@@ -66,8 +92,13 @@ export function presentAccount(row: AccountRow, adapter: PlatformAdapter | undef
     displayName: row.display_name,
     implemented: Boolean(adapter?.implemented),
     credentialsComplete,
+    readinessLabel,
+    publishChannel,
+    browserSession: browserSessionStatus,
+    browserSessionDetail: browserSession?.detail ?? '',
     credentials: fields.map((field) => {
-      const raw = credentials[field.key]?.trim() ?? '';
+      let raw = credentials[field.key]?.trim() ?? '';
+      if (!raw && field.key === 'publish_channel' && row.platform === 'douyin') raw = 'browser';
       const value = field.secret ? undefined : raw ? formatCredential(field.key, raw) : undefined;
       return {
         key: field.key,
@@ -77,6 +108,7 @@ export function presentAccount(row: AccountRow, adapter: PlatformAdapter | undef
         help: field.help,
         placeholder: field.placeholder ?? '',
         generated: Boolean(field.generated),
+        options: field.options ?? [],
         filled: Boolean(raw),
         value,
       };

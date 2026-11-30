@@ -6,6 +6,7 @@ export interface CredentialField {
   help: string;
   placeholder: string;
   generated: boolean;
+  options: Array<{ value: string; label: string }>;
   filled?: boolean;
   value?: string;
 }
@@ -30,6 +31,10 @@ export interface Account {
   displayName: string;
   implemented: boolean;
   credentialsComplete: boolean;
+  readinessLabel: string;
+  publishChannel: 'browser' | 'openapi' | null;
+  browserSession: 'ready' | 'absent' | 'opening' | null;
+  browserSessionDetail: string;
   credentials: CredentialField[];
   createdAtText: string | null;
   updatedAtText: string | null;

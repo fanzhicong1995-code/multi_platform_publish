@@ -1,5 +1,14 @@
 import { readFile } from 'node:fs/promises';
 
+import {
+  accountSessionPaths,
+  douyinBrowserCaption,
+  readSessionState,
+  resolveDouyinChannel,
+  runCreatorPublish,
+  writeSessionAbsent,
+} from './douyin-browser.ts';
+import { createChromeCreatorActions, holdDouyinBrowser } from './douyin-browser-chrome.ts';
 import type { PlatformAdapter, PublishContext, PublishResult } from './types.ts';
 
 /**
@@ -84,6 +93,53 @@ async function readJson(res: Response): Promise<unknown> {
 }
 
 export async function publishDouyin(ctx: PublishContext): Promise<PublishResult> {
+  if (resolveDouyinChannel(ctx.account.credentials) === 'browser') return publishDouyinInBrowser(ctx);
+  return publishDouyinOpenApi(ctx);
+}
+
+async function publishDouyinInBrowser(ctx: PublishContext): Promise<PublishResult> {
+  const root = ctx.douyinSessionsRoot;
+  if (!root) return { status: 'failed', message: '服务没有配置创作者中心会话目录。未打开投稿页。' };
+  const session = await readSessionState(root, ctx.account.id);
+  if (session.status !== 'ready') {
+    return {
+      status: 'needs_login',
+      message: '尚未在本机登录创作者中心。请先在账号页打开浏览器登录。未打开投稿页。',
+    };
+  }
+  const videos = ctx.work.media.filter((item) => item.kind === 'video');
+  if (videos.length === 0) {
+    return { status: 'failed', message: '创作者中心投稿需要一个视频。未打开投稿页。' };
+  }
+  if (videos.length > 1) {
+    return { status: 'failed', message: '创作者中心一次只提交一个视频。该作品有多个视频，未打开投稿页。' };
+  }
+  const caption = douyinBrowserCaption(ctx.work.title, ctx.work.body);
+  if ('error' in caption) return { status: 'failed', message: caption.error };
+  const paths = accountSessionPaths(root, ctx.account.id);
+  if (!paths) return { status: 'failed', message: '账号编号不正确。未打开投稿页。' };
+  const release = holdDouyinBrowser(ctx.account.id);
+  if (!release) return { status: 'failed', message: '创作者中心窗口正在使用。本次未投稿。' };
+  const video = videos[0];
+  try {
+    const actions = ctx.createDouyinBrowser ? await ctx.createDouyinBrowser() : createChromeCreatorActions(paths.profileDir);
+    const result = await runCreatorPublish(actions, video.absolutePath, caption.text);
+    if (result.status === 'needs_login') await writeSessionAbsent(root, ctx.account.id);
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    const secret = ctx.account.credentials.access_token?.trim() ?? '';
+    const leaked = secret.length >= 6 && message.includes(secret);
+    if (message && !leaked && message.length < 300 && /[\u4e00-\u9fff]/.test(message)) {
+      return { status: 'failed', message };
+    }
+    return { status: 'failed', message: '打开创作者中心时出错，未能确认是否已投稿。请到创作者中心核对后再重试。' };
+  } finally {
+    release();
+  }
+}
+
+async function publishDouyinOpenApi(ctx: PublishContext): Promise<PublishResult> {
   const token = ctx.account.credentials.access_token?.trim() ?? '';
   const openId = ctx.account.credentials.open_id?.trim() ?? '';
   const missing: string[] = [];
@@ -245,8 +301,19 @@ export const douyinAdapter: PlatformAdapter = {
   implemented: true,
   intended: ['video'],
   summary:
-    '已接入开放平台的上传视频和创建视频。缺少 access_token 或 open_id 时不会外发，状态为未配置。没有视频、格式不符、超过 50MB，或接口没有返回成功的 item_id，都不会记为已发布。',
+    '默认用本机可见浏览器操作创作者中心投稿，不是开放平台代发接口。首次要在弹出的窗口登录，会话只留在本机。抖音可能弹出验证或限制自动化，拦住时记为失败，不会假装成功。若已有开放平台 video.create.bind 令牌，可改成接口发布。',
   credentialFields: [
+    {
+      key: 'publish_channel',
+      label: '发布方式',
+      secret: false,
+      required: false,
+      help: '没有开放平台「代替用户发布」资质时，用浏览器发布。这会打开本机 Chrome 操作创作者中心，可能被验证或限制。',
+      options: [
+        { value: 'browser', label: '浏览器发布（创作者中心）' },
+        { value: 'openapi', label: '开放平台接口' },
+      ],
+    },
     {
       key: 'client_key',
       label: '应用 client_key',
@@ -266,14 +333,14 @@ export const douyinAdapter: PlatformAdapter = {
       key: 'access_token',
       label: '用户授权令牌 access_token',
       secret: true,
-      required: true,
-      help: '用户授权后得到，scope 需要包含视频发布（video.create.bind）。可以手工粘贴，也可以用授权码换取。',
+      required: false,
+      help: '只有选择开放平台接口时才需要。scope 需要包含视频发布（video.create.bind）。浏览器发布不用填。',
     },
     {
       key: 'open_id',
       label: '用户 open_id',
       secret: false,
-      required: true,
+      required: false,
       help: '与 access_token 同一次授权结果里的 open_id。',
       placeholder: '授权结果中的 open_id',
     },

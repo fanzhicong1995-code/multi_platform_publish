@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
-import type { PlatformAdapter, PlatformId, PublishResult } from './adapters/types.ts';
+import type { PlatformAdapter, PlatformId, PublishContext, PublishResult } from './adapters/types.ts';
 import { parseStringRecord, type AppDb } from './db.ts';
 import { HttpError } from './http-error.ts';
 import { safeStoredPath } from './media.ts';
@@ -73,6 +73,8 @@ export interface JobServiceDeps {
   uploadsDir: string;
   registry: Map<PlatformId, PlatformAdapter>;
   fetchImpl: typeof fetch;
+  douyinSessionsRoot?: string;
+  createDouyinBrowser?: PublishContext['createDouyinBrowser'];
   now: () => Date;
   scheduleGraceMs: number;
   runtime: Runtime;
@@ -203,7 +205,9 @@ export function retryJob(deps: JobServiceDeps, jobId: string): void {
     throw new HttpError(409, '任务还没结束，不用重试。');
   }
   const targets = deps.db.all<TargetRow>('SELECT * FROM job_targets WHERE job_id = ?', jobId);
-  const retryable = targets.filter((target) => target.status === 'failed' || target.status === 'not_configured');
+  const retryable = targets.filter(
+    (target) => target.status === 'failed' || target.status === 'not_configured' || target.status === 'needs_login',
+  );
   if (retryable.length === 0) throw new HttpError(400, '没有可以重试的目标。已发布的目标不会重复发送。');
   const now = nowIso(deps.now());
   deps.db.transaction(() => {
@@ -211,7 +215,7 @@ export function retryJob(deps: JobServiceDeps, jobId: string): void {
       deps.db.run(
         `UPDATE job_targets
          SET status = 'pending', message = ?, external_id = NULL, started_at = NULL, finished_at = NULL
-         WHERE id = ? AND status IN ('failed', 'not_configured')`,
+         WHERE id = ? AND status IN ('failed', 'not_configured', 'needs_login')`,
         '等待重试。尚未向平台发起发布。',
         target.id,
       );
@@ -291,10 +295,15 @@ function readSnapshot(job: JobRow): WorkSnapshot | null {
 }
 
 function guardResult(result: PublishResult): PublishResult {
-  if (result.status !== 'published' && result.status !== 'failed' && result.status !== 'not_configured') {
+  if (
+    result.status !== 'published' &&
+    result.status !== 'failed' &&
+    result.status !== 'not_configured' &&
+    result.status !== 'needs_login'
+  ) {
     return { status: 'failed', message: '适配器返回了无法识别的状态，未记为已发布。' };
   }
-  if (result.status === 'published' && !result.externalId) {
+  if (result.status === 'published' && !result.externalId && !result.confirmedWithoutExternalId) {
     return { status: 'failed', message: '适配器报告成功但没有外部作品编号，未记为已发布。' };
   }
   if (!result.message.trim()) {
@@ -410,6 +419,8 @@ export async function processDueJobs(deps: JobServiceDeps): Promise<number> {
             account: { id: account.id, displayName: account.display_name, credentials },
             work: { id: job.work_id, title: snapshot.title, body: snapshot.body, media: resolvedMedia },
             fetchImpl: deps.fetchImpl,
+            douyinSessionsRoot: deps.douyinSessionsRoot,
+            createDouyinBrowser: deps.createDouyinBrowser,
           });
         } catch (error) {
           console.error(`任务 ${job.id} 平台 ${account.platform} 执行异常`);

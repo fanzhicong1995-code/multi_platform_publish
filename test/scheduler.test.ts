@@ -91,7 +91,7 @@ test('调度器执行到期任务，过期太久则不外发', async () => {
       body: JSON.stringify({
         platform: 'douyin',
         displayName: '抖音主号',
-        credentials: { access_token: SECRET, open_id: 'open-1' },
+        credentials: { access_token: SECRET, open_id: 'open-1', publish_channel: 'openapi' },
       }),
     });
     assert.equal(account.status, 201);
